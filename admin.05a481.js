@@ -2725,10 +2725,30 @@ function setBackupStatus(text, cls) {
 }
 
 // Always asks the server for a fresh copy (never the browser/PWA cache).
-async function backupFetchBytes(url) {
+async function backupFetchBytes(url, onPartial) {
   const res = await fetch(url + (url.includes("?") ? "&" : "?") + "_=" + Date.now(), { cache: "no-store" });
   if (!res.ok) throw new Error("HTTP " + res.status);
-  const buf = await res.arrayBuffer();
+  const len = res.headers && res.headers.get ? parseInt(res.headers.get("content-length") || "0", 10) : 0;
+  let buf;
+  if (onPartial && len > 0 && res.body && res.body.getReader) {
+    // big file: read it in pieces so the progress bar keeps moving while it downloads
+    const reader = res.body.getReader();
+    const chunks = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      onPartial(Math.min(0.97, got / len));
+    }
+    const out = new Uint8Array(got);
+    let at = 0;
+    chunks.forEach((c) => { out.set(c, at); at += c.length; });
+    buf = out.buffer;
+  } else {
+    buf = await res.arrayBuffer();
+  }
   if (!buf.byteLength) throw new Error("empty file");
   return buf;
 }
@@ -2782,15 +2802,20 @@ function createBackupProgress(btn) {
   let done = 0;
   let partial = 0;
   let shown = 0;
-  let smooth = null;
-  let etaAt = null;
-  const hist = []; // recent (time, progress) points, used to measure the current speed
+  let eta = null; // seconds left; counts down in real time and is corrected as real progress comes in
+  let lastTick = t0;
+  let lastPartialAt = 0;
   let finished = false;
+  const hist = []; // recent (time, progress) points, used to measure the current speed
+
+  // The countdown never shows "Almost done" before 90%, and never drops below 2s before that,
+  // so a slow file can not make it run out early and then jump back up.
+  const floor = () => (shown >= 0.9 ? 0 : 2);
 
   function etaText() {
-    if (etaAt === null) return "Calculating time...";
-    const rem = (etaAt - performance.now()) / 1000;
-    if (rem < 1.5) return "Almost done";
+    if (eta === null) return "Calculating time...";
+    if (shown >= 0.9 && eta < 1.5) return "Almost done";
+    const rem = Math.max(floor(), eta);
     if (rem < 60) return Math.ceil(rem) + "s left";
     return Math.floor(rem / 60) + "m " + (Math.ceil(rem) % 60) + "s left";
   }
@@ -2802,35 +2827,51 @@ function createBackupProgress(btn) {
     btn.setAttribute("aria-valuenow", String(pct));
   }
 
+  function countDown() {
+    const now = performance.now();
+    if (eta !== null) eta = Math.max(floor(), eta - (now - lastTick) / 1000);
+    lastTick = now;
+  }
+
   function update() {
+    countDown();
     // never moves backwards, and never shows 100% until the backup is really finished
     shown = Math.max(shown, Math.min(0.99, (done + partial) / total));
     const now = performance.now();
     const elapsed = (now - t0) / 1000;
     hist.push({ t: now, p: shown });
-    while (hist.length > 2 && now - hist[0].t > 4000) hist.shift(); // only the last ~4s of speed counts
+    while (hist.length > 2 && now - hist[0].t > 5000) hist.shift(); // only the last ~5s of speed counts
     if (shown >= 0.05 && elapsed >= 1) {
-      // current speed: recent progress if there is enough of it, otherwise the average since the start
+      const overall = shown / elapsed;
       const first = hist[0];
       const dt = (now - first.t) / 1000;
       const dp = shown - first.p;
-      const rate = hist.length >= 3 && dt >= 0.8 && dp > 0 ? dp / dt : shown / elapsed;
+      // current speed blended with the average speed, so one fast or slow file cannot swing the estimate
+      const rate = hist.length >= 3 && dt >= 1 && dp > 0 ? 0.6 * (dp / dt) + 0.4 * overall : overall;
       const raw = (1 - shown) / rate;
-      smooth = smooth === null ? raw : smooth * 0.6 + raw * 0.4;
-      etaAt = now + smooth * 1000;
+      // moves toward the new estimate; rises more slowly than it falls
+      eta = eta === null ? raw : eta + (raw - eta) * (raw < eta ? 0.5 : 0.25);
     }
     render();
   }
 
   const timer = setInterval(() => {
-    if (!finished) render(); // keeps the countdown ticking between steps
+    if (finished) return;
+    countDown();
+    render(); // keeps the countdown ticking between steps
   }, 250);
   render();
 
   return {
     setTotal(n) { total = Math.max(1, n); update(); },
     add(units) { done += units; partial = 0; update(); },
-    partial(units) { partial = units; update(); },
+    partial(units) {
+      partial = units;
+      const now = performance.now();
+      if (now - lastPartialAt < 150) return; // do not redraw for every network chunk
+      lastPartialAt = now;
+      update();
+    },
     // kind: "ok" | "warn" | "err"
     finish(kind, text, onDone) {
       finished = true;
@@ -2851,6 +2892,11 @@ function createBackupProgress(btn) {
   };
 }
 
+// Photos take longer to download than code files, so they count for more of the bar.
+function backupWeight(path) {
+  return /\.(jpe?g|png|webp|gif)$/i.test(path) ? 2.5 : 1;
+}
+
 async function runFullBackup(prog) {
   if (typeof JSZip === "undefined") {
     throw new Error("ZIP library did not load. Check your internet connection and reload this page.");
@@ -2861,19 +2907,20 @@ async function runFullBackup(prog) {
   const assets = new Map(); // zip path -> url path
   const total = BACKUP_PAGES.length;
   // Estimate of all work (pages + files + attendance PDF + ZIP); corrected once the real file list is known
-  prog.setTotal(total + BACKUP_IMAGES.length + BACKUP_ROOT_FILES.length + 4 + 2 + 2);
+  const estFiles = BACKUP_IMAGES.concat(BACKUP_ROOT_FILES).reduce((sum, f) => sum + backupWeight(f), 0);
+  prog.setTotal(total + estFiles + 4 + 2 + 2);
 
   // 1) Page code (fetched live from the server, byte-for-byte)
   for (let i = 0; i < total; i++) {
     const page = BACKUP_PAGES[i];
-    setBackupStatus("Fetching pages...");
+    setBackupStatus("Fetching page " + (i + 1) + " of " + total + "...");
     let bytes = null;
     let html = "";
     let usedUrl = "";
     let lastErr = "";
     for (const url of page.urls) {
       try {
-        const buf = await backupFetchBytes(url);
+        const buf = await backupFetchBytes(url, (f) => prog.partial(f));
         const text = new TextDecoder("utf-8").decode(buf);
         if (!looksLikeFullHtml(text)) throw new Error("incomplete or non-HTML response");
         bytes = buf;
@@ -2898,13 +2945,15 @@ async function runFullBackup(prog) {
   // 2) Shared CSS / JS / icons / images those pages depend on
   BACKUP_IMAGES.forEach((name) => assets.set("images/" + name, "/images/" + name));
   BACKUP_ROOT_FILES.forEach((name) => assets.set(name, "/" + name));
-  prog.setTotal(total + assets.size + 2 + 2); // now the exact number of files is known
+  let fileUnits = 0;
+  assets.forEach((_, p) => { fileUnits += backupWeight(p); });
+  prog.setTotal(total + fileUnits + 2 + 2); // now the exact list of files is known
   let n = 0;
   for (const [zipPath, urlPath] of assets) {
     n++;
-    setBackupStatus("Fetching site files...");
+    setBackupStatus("Fetching site files " + n + " of " + assets.size + "...");
     try {
-      const buf = await backupFetchBytes(urlPath);
+      const buf = await backupFetchBytes(urlPath, (f) => prog.partial(f * backupWeight(zipPath)));
       const isImage = /\.(jpe?g|png|gif|webp|svg|ico)$/i.test(zipPath);
       if (/\.(js|css)$/i.test(zipPath) || (isImage && !/\.svg$/i.test(zipPath))) {
         const head = new TextDecoder("utf-8").decode(buf.slice(0, 200));
@@ -2915,7 +2964,7 @@ async function runFullBackup(prog) {
     } catch (err) {
       failed.push(zipPath + " (" + (err.message || err) + ")");
     }
-    prog.add(1);
+    prog.add(backupWeight(zipPath));
   }
 
   // 3) Attendance PDF (every attendance record that exists in the database)
