@@ -2716,6 +2716,9 @@ const BACKUP_IMAGES = [
   "bc-qr-code.png", "verify-result-qr-code.png", "babita-signature.png", "shivam-signature.png",
 ];
 
+// Root-level files that must always be in the backup (also picked up from the page tags).
+const BACKUP_ROOT_FILES = ["favicon.ico", "apple-touch-icon.png"];
+
 function setBackupStatus(text, cls) {
   backupStatus.textContent = text;
   backupStatus.className = "msg" + (cls ? " " + cls : "");
@@ -2800,6 +2803,7 @@ async function runFullBackup() {
 
   // 2) Shared CSS / JS / icons / images those pages depend on
   BACKUP_IMAGES.forEach((name) => assets.set("images/" + name, "/images/" + name));
+  BACKUP_ROOT_FILES.forEach((name) => assets.set(name, "/" + name));
   let n = 0;
   for (const [zipPath, urlPath] of assets) {
     n++;
