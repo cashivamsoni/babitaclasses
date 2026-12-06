@@ -2725,32 +2725,82 @@ function setBackupStatus(text, cls) {
 }
 
 // Always asks the server for a fresh copy (never the browser/PWA cache).
+// A download that sends no data for this long is cancelled and tried again.
+const BACKUP_STALL_MS = 25000;
+const BACKUP_MAX_TRIES = 4;
+const BACKUP_RETRY_WAIT_MS = 2000; // waits 2s, 4s, 6s between tries
+const backupRetries = []; // names of files that needed more than one try (for BACKUP_INFO.txt)
+
 async function backupFetchBytes(url, onPartial) {
-  const res = await fetch(url + (url.includes("?") ? "&" : "?") + "_=" + Date.now(), { cache: "no-store" });
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  const len = res.headers && res.headers.get ? parseInt(res.headers.get("content-length") || "0", 10) : 0;
-  let buf;
-  if (onPartial && len > 0 && res.body && res.body.getReader) {
-    // big file: read it in pieces so the progress bar keeps moving while it downloads
-    const reader = res.body.getReader();
-    const chunks = [];
-    let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      got += value.length;
-      onPartial(Math.min(0.97, got / len));
+  const ctrl = new AbortController();
+  let timedOut = false;
+  let timer;
+  const arm = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
+  };
+  try {
+    arm(BACKUP_STALL_MS);
+    const res = await fetch(url + (url.includes("?") ? "&" : "?") + "_=" + Date.now(), { cache: "no-store", signal: ctrl.signal });
+    if (!res.ok) {
+      const e = new Error("HTTP " + res.status);
+      // "not found" / "forbidden" will not fix themselves, so those are not retried
+      e.permanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+      throw e;
     }
-    const out = new Uint8Array(got);
-    let at = 0;
-    chunks.forEach((c) => { out.set(c, at); at += c.length; });
-    buf = out.buffer;
-  } else {
-    buf = await res.arrayBuffer();
+    const len = res.headers && res.headers.get ? parseInt(res.headers.get("content-length") || "0", 10) : 0;
+    let buf;
+    if (onPartial && len > 0 && res.body && res.body.getReader) {
+      // big file: read it in pieces so the progress bar keeps moving while it downloads
+      const reader = res.body.getReader();
+      const chunks = [];
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        arm(BACKUP_STALL_MS); // still receiving data, so keep waiting
+        chunks.push(value);
+        got += value.length;
+        onPartial(Math.min(0.97, got / len));
+      }
+      const out = new Uint8Array(got);
+      let at = 0;
+      chunks.forEach((c) => { out.set(c, at); at += c.length; });
+      buf = out.buffer;
+    } else {
+      arm(BACKUP_STALL_MS * 2);
+      buf = await res.arrayBuffer();
+    }
+    if (!buf.byteLength) throw new Error("empty file");
+    return buf;
+  } catch (err) {
+    if (err.permanent) throw err;
+    if (timedOut) throw new Error("timed out (no data for " + Math.round(BACKUP_STALL_MS / 1000) + "s)");
+    throw new Error("network error (" + (err.message || err) + ")");
+  } finally {
+    clearTimeout(timer);
   }
-  if (!buf.byteLength) throw new Error("empty file");
-  return buf;
+}
+
+// Downloads one file, trying again if the network is slow or drops.
+async function backupFetchRetry(url, onPartial, label) {
+  let lastErr;
+  let tries = 0;
+  for (let attempt = 1; attempt <= BACKUP_MAX_TRIES; attempt++) {
+    tries = attempt;
+    try {
+      return await backupFetchBytes(url, onPartial);
+    } catch (err) {
+      lastErr = err;
+      if (err.permanent || attempt === BACKUP_MAX_TRIES) break;
+      backupRetries.push(label);
+      setBackupStatus("Slow network - retrying " + label + " (try " + (attempt + 1) + " of " + BACKUP_MAX_TRIES + ")...");
+      onPartial(0);
+      await new Promise((r) => setTimeout(r, BACKUP_RETRY_WAIT_MS * attempt));
+    }
+  }
+  if (tries > 1) lastErr.message += " after " + tries + " tries";
+  throw lastErr;
 }
 
 function looksLikeFullHtml(text) {
@@ -2902,6 +2952,7 @@ async function runFullBackup(prog) {
     throw new Error("ZIP library did not load. Check your internet connection and reload this page.");
   }
   const zip = new JSZip();
+  backupRetries.length = 0;
   const included = [];
   const failed = [];
   const assets = new Map(); // zip path -> url path
@@ -2920,7 +2971,7 @@ async function runFullBackup(prog) {
     let lastErr = "";
     for (const url of page.urls) {
       try {
-        const buf = await backupFetchBytes(url, (f) => prog.partial(f));
+        const buf = await backupFetchRetry(url, (f) => prog.partial(f), page.path);
         const text = new TextDecoder("utf-8").decode(buf);
         if (!looksLikeFullHtml(text)) throw new Error("incomplete or non-HTML response");
         bytes = buf;
@@ -2953,7 +3004,7 @@ async function runFullBackup(prog) {
     n++;
     setBackupStatus("Fetching site files " + n + " of " + assets.size + "...");
     try {
-      const buf = await backupFetchBytes(urlPath, (f) => prog.partial(f * backupWeight(zipPath)));
+      const buf = await backupFetchRetry(urlPath, (f) => prog.partial(f * backupWeight(zipPath)), zipPath);
       const isImage = /\.(jpe?g|png|gif|webp|svg|ico)$/i.test(zipPath);
       if (/\.(js|css)$/i.test(zipPath) || (isImage && !/\.svg$/i.test(zipPath))) {
         const head = new TextDecoder("utf-8").decode(buf.slice(0, 200));
@@ -3011,6 +3062,7 @@ async function runFullBackup(prog) {
     ...included.map((x) => "  + " + x),
   ];
   if (failed.length) report.push("", "NOT saved (" + failed.length + "):", ...failed.map((x) => "  - " + x));
+  if (backupRetries.length) report.push("", "Needed a retry because of slow network: " + [...new Set(backupRetries)].join(", "));
   if (attendanceLine && !/\.pdf/i.test(attendanceLine)) report.push("", "Attendance: " + attendanceLine);
   report.push("", "Restore: upload the contents of the website-code folder to the GitHub repo (keep the folder layout).");
   zip.file("BACKUP_INFO.txt", report.join("\r\n"));
