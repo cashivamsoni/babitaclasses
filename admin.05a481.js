@@ -2813,8 +2813,8 @@ function createBackupProgress(btn) {
   const floor = () => (shown >= 0.9 ? 0 : 2);
 
   function etaText() {
-    if (eta === null) return "Calculating time...";
-    if (shown >= 0.9 && eta < 1.5) return "Almost done";
+    if (eta === null) return "calculating time...";
+    if (shown >= 0.9 && eta < 1.5) return "almost done";
     const rem = Math.max(floor(), eta);
     if (rem < 60) return Math.ceil(rem) + "s left";
     return Math.floor(rem / 60) + "m " + (Math.ceil(rem) % 60) + "s left";
@@ -2823,7 +2823,7 @@ function createBackupProgress(btn) {
   function render(text) {
     const pct = Math.min(100, Math.round(shown * 100));
     fill.style.width = pct + "%";
-    txt.textContent = text || etaText();
+    txt.textContent = text || pct + "% · " + etaText();
     btn.setAttribute("aria-valuenow", String(pct));
   }
 
