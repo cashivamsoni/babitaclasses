@@ -7,6 +7,7 @@
     <meta name="robots" content="noindex, nofollow">
     <link rel="icon" href="/favicon.ico" type="image/x-icon">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <style>
       * { box-sizing: border-box; }
 
@@ -582,7 +583,10 @@
         <button id="hubResultsBtn" type="button" class="hub-btn">Results</button>
         <button id="hubAttendanceBtn" type="button" class="hub-btn">Attendance</button>
         <button id="hubWelcomePopupBtn" type="button" class="hub-btn">Welcome Popup</button>
+        <button id="hubBackupBtn" type="button" class="hub-btn">Download Backup</button>
       </div>
+      <p class="hint" style="text-align:center; margin-top:10px;">Backup = all page code + attendance PDF in one ZIP.</p>
+      <p id="backupStatus" class="msg" style="text-align:center;"></p>
 
       <div class="section-block" style="text-align:center; margin-top:22px;">
         <p class="eyebrow" style="text-align:center;">Last Updated</p>
