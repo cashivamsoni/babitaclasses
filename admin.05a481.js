@@ -2708,6 +2708,14 @@ const BACKUP_PAGES = [
   { path: "admin.html", urls: ["/admin", "/admin.html"] },
 ];
 
+// Images the site uses (all live in /images/). Added to the backup even if a page only
+// loads them from JavaScript, so they can never be missed.
+const BACKUP_IMAGES = [
+  "image1.jpg", "image2.jpg", "image3.jpg", "image4.jpg", "image5.jpg", "image6.jpg", "image7.jpg", "image8.jpg",
+  "facultybabita.jpg", "facultyshivam.jpg", "logo.jpg", "newbanner.png",
+  "bc-qr-code.png", "verify-result-qr-code.png", "babita-signature.png", "shivam-signature.png",
+];
+
 function setBackupStatus(text, cls) {
   backupStatus.textContent = text;
   backupStatus.className = "msg" + (cls ? " " + cls : "");
@@ -2731,18 +2739,21 @@ function looksLikeFullHtml(text) {
 function collectBackupAssets(html, pageUrl, into) {
   const parsed = new DOMParser().parseFromString(html, "text/html");
   const base = new URL(pageUrl, location.origin);
-  parsed.querySelectorAll("link[href], script[src]").forEach((el) => {
+  parsed.querySelectorAll("link[href], script[src], img[src]").forEach((el) => {
     const isLink = el.tagName === "LINK";
     if (isLink && !/(stylesheet|icon|manifest)/i.test(el.getAttribute("rel") || "")) return;
+    const raw = (el.getAttribute(isLink ? "href" : "src") || "").trim();
+    // empty src="" (it resolves to the page itself), #anchors and inline data are not files
+    if (!raw || raw.startsWith("#") || /^(data|blob|javascript):/i.test(raw)) return;
     let u;
     try {
-      u = new URL(el.getAttribute(isLink ? "href" : "src"), base);
+      u = new URL(raw, base);
     } catch (e) {
       return;
     }
     if (u.origin !== location.origin) return; // skip Google Fonts, CDNs, counters, etc.
     const zipPath = decodeURIComponent(u.pathname).replace(/^\/+/, "");
-    if (!zipPath || zipPath.endsWith("/")) return;
+    if (!zipPath || !/\.[A-Za-z0-9]+$/.test(zipPath)) return; // real files only
     into.set(zipPath, u.pathname);
   });
 }
@@ -2787,18 +2798,20 @@ async function runFullBackup() {
     collectBackupAssets(html, usedUrl, assets);
   }
 
-  // 2) Shared CSS / JS / icons those pages depend on
+  // 2) Shared CSS / JS / icons / images those pages depend on
+  BACKUP_IMAGES.forEach((name) => assets.set("images/" + name, "/images/" + name));
   let n = 0;
   for (const [zipPath, urlPath] of assets) {
     n++;
     setBackupStatus("Fetching site files " + n + " of " + assets.size + "...");
     try {
       const buf = await backupFetchBytes(urlPath);
-      if (/\.(js|css)$/i.test(zipPath)) {
+      const isImage = /\.(jpe?g|png|gif|webp|svg|ico)$/i.test(zipPath);
+      if (/\.(js|css)$/i.test(zipPath) || (isImage && !/\.svg$/i.test(zipPath))) {
         const head = new TextDecoder("utf-8").decode(buf.slice(0, 200));
         if (/^\s*<(!doctype|html)/i.test(head)) throw new Error("server returned a web page instead of the file");
       }
-      zip.file("website-code/" + zipPath, buf);
+      zip.file("website-code/" + zipPath, buf, isImage ? { compression: "STORE" } : undefined);
       included.push(zipPath);
     } catch (err) {
       failed.push(zipPath + " (" + (err.message || err) + ")");
