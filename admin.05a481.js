@@ -2761,7 +2761,102 @@ function collectBackupAssets(html, pageUrl, into) {
   });
 }
 
-async function runFullBackup() {
+
+// The Download Backup button turns into a real progress bar. The bar only moves when
+// real work finishes (a file fetched, the PDF built, the ZIP written) and the time left
+// is calculated from how fast this backup is actually running, not from a fixed guess.
+function createBackupProgress(btn) {
+  const label = btn.textContent;
+  btn.classList.add("bk-busy");
+  btn.innerHTML =
+    '<span class="bk-spacer"></span><span class="bk-fill"></span>' +
+    '<span class="bk-text bk-base"></span><span class="bk-text bk-top"></span>';
+  btn.querySelector(".bk-spacer").textContent = label; // keeps the button the same height
+  const fill = btn.querySelector(".bk-fill");
+  const baseTxt = btn.querySelector(".bk-base");
+  const topTxt = btn.querySelector(".bk-top");
+  btn.setAttribute("role", "progressbar");
+  btn.setAttribute("aria-valuemin", "0");
+  btn.setAttribute("aria-valuemax", "100");
+
+  const t0 = performance.now();
+  let total = 1;
+  let done = 0;
+  let partial = 0;
+  let shown = 0;
+  let smooth = null;
+  let etaAt = null;
+  const hist = []; // recent (time, progress) points, used to measure the current speed
+  let finished = false;
+
+  function etaText() {
+    if (etaAt === null) return "calculating time...";
+    const rem = (etaAt - performance.now()) / 1000;
+    if (rem < 1.5) return "almost done";
+    if (rem < 60) return Math.ceil(rem) + "s left";
+    return Math.floor(rem / 60) + "m " + (Math.ceil(rem) % 60) + "s left";
+  }
+
+  function render(text) {
+    const pct = Math.min(100, Math.round(shown * 100));
+    const msg = text || pct + "% · " + etaText();
+    fill.style.width = pct + "%";
+    topTxt.style.clipPath = "inset(0 " + (100 - pct) + "% 0 0)";
+    baseTxt.textContent = msg;
+    topTxt.textContent = msg;
+    btn.setAttribute("aria-valuenow", String(pct));
+  }
+
+  function update() {
+    // never moves backwards, and never shows 100% until the backup is really finished
+    shown = Math.max(shown, Math.min(0.99, (done + partial) / total));
+    const now = performance.now();
+    const elapsed = (now - t0) / 1000;
+    hist.push({ t: now, p: shown });
+    while (hist.length > 2 && now - hist[0].t > 4000) hist.shift(); // only the last ~4s of speed counts
+    if (shown >= 0.05 && elapsed >= 1) {
+      // current speed: recent progress if there is enough of it, otherwise the average since the start
+      const first = hist[0];
+      const dt = (now - first.t) / 1000;
+      const dp = shown - first.p;
+      const rate = hist.length >= 3 && dt >= 0.8 && dp > 0 ? dp / dt : shown / elapsed;
+      const raw = (1 - shown) / rate;
+      smooth = smooth === null ? raw : smooth * 0.6 + raw * 0.4;
+      etaAt = now + smooth * 1000;
+    }
+    render();
+  }
+
+  const timer = setInterval(() => {
+    if (!finished) render(); // keeps the countdown ticking between steps
+  }, 250);
+  render();
+
+  return {
+    setTotal(n) { total = Math.max(1, n); update(); },
+    add(units) { done += units; partial = 0; update(); },
+    partial(units) { partial = units; update(); },
+    // kind: "ok" | "warn" | "err"
+    finish(kind, text, onDone) {
+      finished = true;
+      clearInterval(timer);
+      if (kind !== "err") shown = 1;
+      btn.classList.add("bk-done", "bk-" + kind);
+      render(text);
+      setTimeout(() => {
+        btn.classList.remove("bk-busy", "bk-done", "bk-ok", "bk-warn", "bk-err");
+        btn.removeAttribute("role");
+        btn.removeAttribute("aria-valuemin");
+        btn.removeAttribute("aria-valuemax");
+        btn.removeAttribute("aria-valuenow");
+        btn.textContent = label;
+        onDone();
+      }, 3000);
+    },
+  };
+}
+
+async function runFullBackup(prog) {
   if (typeof JSZip === "undefined") {
     throw new Error("ZIP library did not load. Check your internet connection and reload this page.");
   }
@@ -2770,6 +2865,8 @@ async function runFullBackup() {
   const failed = [];
   const assets = new Map(); // zip path -> url path
   const total = BACKUP_PAGES.length;
+  // Estimate of all work (pages + files + attendance PDF + ZIP); corrected once the real file list is known
+  prog.setTotal(total + BACKUP_IMAGES.length + BACKUP_ROOT_FILES.length + 4 + 2 + 2);
 
   // 1) Page code (fetched live from the server, byte-for-byte)
   for (let i = 0; i < total; i++) {
@@ -2794,16 +2891,19 @@ async function runFullBackup() {
     }
     if (!bytes) {
       failed.push(page.path + " (" + lastErr + ")");
+      prog.add(1);
       continue;
     }
     zip.file("website-code/" + page.path, bytes);
     included.push(page.path);
     collectBackupAssets(html, usedUrl, assets);
+    prog.add(1);
   }
 
   // 2) Shared CSS / JS / icons / images those pages depend on
   BACKUP_IMAGES.forEach((name) => assets.set("images/" + name, "/images/" + name));
   BACKUP_ROOT_FILES.forEach((name) => assets.set(name, "/" + name));
+  prog.setTotal(total + assets.size + 2 + 2); // now the exact number of files is known
   let n = 0;
   for (const [zipPath, urlPath] of assets) {
     n++;
@@ -2820,6 +2920,7 @@ async function runFullBackup() {
     } catch (err) {
       failed.push(zipPath + " (" + (err.message || err) + ")");
     }
+    prog.add(1);
   }
 
   // 3) Attendance PDF (every attendance record that exists in the database)
@@ -2844,6 +2945,7 @@ async function runFullBackup() {
     console.error(err);
     failed.push("Attendance PDF (" + (err.code || err.message || err) + ")");
   }
+  prog.add(2);
 
   if (included.length === 0) {
     throw new Error("Nothing could be fetched. Check your internet connection and try again.");
@@ -2870,7 +2972,11 @@ async function runFullBackup() {
   zip.file("BACKUP_INFO.txt", report.join("\r\n"));
 
   setBackupStatus("Creating ZIP...");
-  const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
+  const blob = await zip.generateAsync(
+    { type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } },
+    (meta) => prog.partial((2 * meta.percent) / 100)
+  );
+  prog.add(2);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = "Babita Classes Backup " + stamp + ".zip";
@@ -2884,25 +2990,23 @@ async function runFullBackup() {
 
 hubBackupBtn.addEventListener("click", async () => {
   if (backupRunning) return;
-  backupRunning = true;
-  const label = hubBackupBtn.textContent;
-  hubBackupBtn.textContent = "Preparing backup...";
-  hubBackupBtn.style.opacity = "0.55"; // not `disabled`: disabled hub buttons show a "Soon" badge
+  backupRunning = true; // (not `disabled`: disabled hub buttons show a "Soon" badge)
+  const prog = createBackupProgress(hubBackupBtn);
+  const release = () => { backupRunning = false; };
   setBackupStatus("Starting backup...");
   try {
-    const { included, failed } = await runFullBackup();
+    const { included, failed } = await runFullBackup(prog);
     if (failed.length) {
       setBackupStatus("Backup downloaded, but " + failed.length + " item(s) could not be saved: " + failed.join("; "), "error");
+      prog.finish("warn", "Saved with " + failed.length + " problem(s)", release);
     } else {
       setBackupStatus("Backup downloaded (" + included.length + " items). Check BACKUP_INFO.txt inside.", "success");
+      prog.finish("ok", "Backup ready \u2713", release);
     }
   } catch (err) {
     console.error(err);
     setBackupStatus("Backup failed: " + (err.message || err), "error");
-  } finally {
-    hubBackupBtn.textContent = label;
-    hubBackupBtn.style.opacity = "";
-    backupRunning = false;
+    prog.finish("err", "Backup failed", release);
   }
 });
 
