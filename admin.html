@@ -414,46 +414,39 @@
       #hubBackupBtn.bk-busy,
       #hubBackupBtn.bk-busy:hover,
       #hubBackupBtn.bk-busy:active {
-        background: #f3e7c9;
-        box-shadow: inset 0 0 0 1px rgba(122, 0, 0, 0.28);
+        background: #4a1010;
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
         transform: none;
         cursor: progress;
       }
       #hubBackupBtn .bk-spacer { visibility: hidden; }
       #hubBackupBtn .bk-fill {
         position: absolute; top: 0; bottom: 0; left: 0; width: 0;
-        background: linear-gradient(135deg, #b30000, #7a0000);
-        transition: width 0.45s cubic-bezier(0.22, 0.8, 0.3, 1), background 0.3s ease;
+        background-color: #b80f0f;
+        background-image: linear-gradient(
+          45deg,
+          rgba(255, 255, 255, 0.16) 25%, transparent 25%,
+          transparent 50%, rgba(255, 255, 255, 0.16) 50%,
+          rgba(255, 255, 255, 0.16) 75%, transparent 75%, transparent
+        );
+        background-size: 28px 28px;
+        animation: bk-stripes 1s linear infinite;
+        transition: width 0.45s cubic-bezier(0.22, 0.8, 0.3, 1), background-color 0.3s ease;
       }
-      #hubBackupBtn .bk-fill::after {
-        content: ""; position: absolute; inset: 0;
-        background: repeating-linear-gradient(115deg, rgba(255,255,255,0.18) 0 10px, rgba(255,255,255,0) 10px 20px);
-        background-size: 28px 100%;
-        animation: bk-stripes 0.9s linear infinite;
-      }
-      @keyframes bk-stripes { to { background-position: 28px 0; } }
+      @keyframes bk-stripes { from { background-position: 0 0; } to { background-position: 28px 0; } }
       #hubBackupBtn .bk-text {
         position: absolute; inset: 0;
         display: flex; align-items: center; justify-content: center;
         padding: 0 10px; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;
+        color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
         white-space: nowrap; pointer-events: none;
       }
-      #hubBackupBtn .bk-base { color: #7a0000; }
-      #hubBackupBtn .bk-top {
-        color: #fff;
-        clip-path: inset(0 100% 0 0);
-        transition: clip-path 0.45s cubic-bezier(0.22, 0.8, 0.3, 1);
-      }
-      #hubBackupBtn.bk-done .bk-fill::after { animation: none; opacity: 0; }
-      #hubBackupBtn.bk-ok .bk-fill { background: linear-gradient(135deg, #2fae42, #1e8f2e); }
-      #hubBackupBtn.bk-ok .bk-base { color: #1e8f2e; }
-      #hubBackupBtn.bk-warn .bk-fill { background: linear-gradient(135deg, #e09a10, #b9790f); }
-      #hubBackupBtn.bk-warn .bk-base { color: #8a5a00; }
-      #hubBackupBtn.bk-err .bk-fill { background: linear-gradient(135deg, #d9534f, #c0392b); }
-      #hubBackupBtn.bk-err .bk-base { color: #c0392b; }
+      #hubBackupBtn.bk-done .bk-fill { animation: none; background-image: none; }
+      #hubBackupBtn.bk-ok .bk-fill { background-color: #1e8f2e; }
+      #hubBackupBtn.bk-warn .bk-fill { background-color: #c98a0b; }
+      #hubBackupBtn.bk-err .bk-fill { background-color: #c0392b; }
       @media (prefers-reduced-motion: reduce) {
-        #hubBackupBtn .bk-fill, #hubBackupBtn .bk-top { transition: none; }
-        #hubBackupBtn .bk-fill::after { animation: none; }
+        #hubBackupBtn .bk-fill { transition: none; animation: none; }
       }
       #hubLogoutBtn {
         width: auto;
