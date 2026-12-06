@@ -2453,224 +2453,7 @@ attendanceExportPdfBtn.addEventListener("click", async () => {
       .map((cb) => ({ id: cb.dataset.id, data: cb._attendanceData }))
       .sort((a, b) => a.id.localeCompare(b.id));
 
-    await recomputeAutoRollNumbers();
-    const studentsSnap = await getDocs(query(STUDENTS_COL, orderBy("name", "asc")));
-    const students = [];
-    studentsSnap.forEach((d) => students.push({ id: d.id, ...d.data() }));
-    students.sort((a, b) => {
-      const rollA = parseInt(effectiveRollNumber(a), 10);
-      const rollB = parseInt(effectiveRollNumber(b), 10);
-      if (!isNaN(rollA) && !isNaN(rollB)) return rollA - rollB;
-      if (!isNaN(rollA)) return -1;
-      if (!isNaN(rollB)) return 1;
-      return (a.name || "").localeCompare(b.name || "");
-    });
-
-    const { jsPDF } = window.jspdf;
-    const pdf = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
-    const pageWidth = pdf.internal.pageSize.getWidth();
-    const pageHeight = pdf.internal.pageSize.getHeight();
-    const margin = 26;
-    const pageMargin = 12; // thin frame margin, like the marksheet PDFs
-
-    function drawPageFrame() {
-      pdf.setLineWidth(0.5);
-      pdf.setDrawColor(0, 0, 0);
-      pdf.rect(pageMargin, pageMargin, pageWidth - pageMargin * 2, pageHeight - pageMargin * 2);
-    }
-
-    // Table geometry — split dates into groups so each group's columns stay readable,
-    // instead of shrinking everything to fit on one wide page
-    const rollColW = 45;
-    const nameColW = 110;
-    const tableWidth = pageWidth - margin * 2;
-    const minDateColW = 55;
-    const maxDatesPerGroup = Math.max(1, Math.floor((tableWidth - rollColW - nameColW) / minDateColW));
-    const dateGroups = [];
-    for (let i = 0; i < dates.length; i += maxDatesPerGroup) {
-      dateGroups.push(dates.slice(i, i + maxDatesPerGroup));
-    }
-    const rowH = 22;
-
-    function drawHeaderRow(y, groupDates, dateColW) {
-      pdf.setFont("times", "bold");
-      pdf.setFontSize(9);
-      let x = margin;
-      pdf.rect(x, y, rollColW, rowH);
-      pdf.text("Roll No.", x + rollColW / 2, y + rowH / 2 + 3, { align: "center" });
-      x += rollColW;
-      pdf.rect(x, y, nameColW, rowH);
-      pdf.text("Name", x + nameColW / 2, y + rowH / 2 + 3, { align: "center" });
-      x += nameColW;
-      groupDates.forEach(({ id }) => {
-        pdf.rect(x, y, dateColW, rowH);
-        pdf.text(formatDMY(id), x + dateColW / 2, y + rowH / 2 + 3, { align: "center" });
-        x += dateColW;
-      });
-    }
-
-    let pageInitialized = false;
-    let cursorY = margin;
-    const tableGap = 20; // gap between stacked tables on the same page
-
-    function newPage() {
-      if (pageInitialized) pdf.addPage();
-      pageInitialized = true;
-      drawPageFrame();
-      cursorY = margin;
-    }
-
-    // First page + title block
-    newPage();
-    {
-      const titleTop = margin + 10;
-      pdf.setFont("times", "bold");
-      pdf.setFontSize(16);
-      pdf.text("Babita Classes", pageWidth / 2, titleTop, { align: "center" });
-
-      pdf.setFont("times", "normal");
-      pdf.setFontSize(11);
-      const rangeLabel =
-        "Attendance data from " + formatDMY(dates[0].id) + " to " + formatDMY(dates[dates.length - 1].id);
-      pdf.text(rangeLabel, pageWidth / 2, titleTop + 18, { align: "center" });
-
-      const now = new Date();
-      const extractedLine =
-        "Extracted from https://babitaclasses.vercel.app/admin on " +
-        pad2(now.getDate()) + "-" + pad2(now.getMonth() + 1) + "-" + now.getFullYear() +
-        " " + pad2(now.getHours()) + ":" + pad2(now.getMinutes()) + ":" + pad2(now.getSeconds());
-      pdf.setFontSize(9);
-      pdf.text(extractedLine, pageWidth / 2, titleTop + 34, { align: "center" });
-
-      cursorY = titleTop + 34 + 26;
-    }
-
-    // A student's cell for a given date is:
-    //  - "blank" ('_') if the date falls before they joined, or after they
-    //    were deleted — a transition period within a table that also covers
-    //    dates where they were active.
-    //  - their actual present/absent status otherwise.
-    function studentDateStatus(student, dateId, dayData) {
-      if (student.joinedDate && dateId < student.joinedDate) return "blank";
-      if (student.deletedDate && dateId > student.deletedDate) return "blank";
-      return (dayData.records || {})[student.id] || "absent";
-    }
-
-    // A student's row is only drawn in a table (weekly row) if at least one
-    // date in that table falls within their active span — so they simply
-    // don't appear in tables entirely before they joined or entirely after
-    // they were deleted.
-    function studentsForGroup(allStudents, groupDates) {
-      const groupMin = groupDates[0].id;
-      const groupMax = groupDates[groupDates.length - 1].id;
-      return allStudents.filter((s) => {
-        if (s.joinedDate && groupMax < s.joinedDate) return false;
-        if (s.deletedDate && groupMin > s.deletedDate) return false;
-        return true;
-      });
-    }
-
-    dateGroups.forEach((groupDates) => {
-      const dateColW = Math.max(minDateColW, (tableWidth - rollColW - nameColW) / groupDates.length);
-      const groupStudents = studentsForGroup(students, groupDates);
-      if (groupStudents.length === 0) return;
-
-      // Not enough room for a header + at least one row? start a new page for this group's table
-      if (cursorY + rowH * 2 > pageHeight - pageMargin - 10) {
-        newPage();
-      }
-
-      let idx = 0;
-      while (idx < groupStudents.length) {
-        // how many student rows fit below the header starting at cursorY
-        let y = cursorY + rowH;
-        let rowsThatFit = 0;
-        while (idx + rowsThatFit < groupStudents.length && y + rowH <= pageHeight - pageMargin - 10) {
-          y += rowH;
-          rowsThatFit++;
-        }
-        if (rowsThatFit === 0) {
-          newPage();
-          continue;
-        }
-
-        const tableTop = cursorY;
-        drawHeaderRow(tableTop, groupDates, dateColW);
-        const bodyTop = tableTop + rowH;
-        const chunkEnd = idx + rowsThatFit;
-        const bodyBottom = bodyTop + rowsThatFit * rowH;
-
-        pdf.setFont("times", "normal");
-        pdf.setFontSize(9);
-        for (let i = idx; i < chunkEnd; i++) {
-          const student = groupStudents[i];
-          const rowY = bodyTop + (i - idx) * rowH;
-          let x = margin;
-          pdf.rect(x, rowY, rollColW, rowH);
-          pdf.text(effectiveRollNumber(student) || "-", x + rollColW / 2, rowY + rowH / 2 + 3, { align: "center" });
-          x += rollColW;
-          pdf.rect(x, rowY, nameColW, rowH);
-          const nameLines = pdf.splitTextToSize(student.name || "", nameColW - 6);
-          pdf.text(nameLines[0] || "", x + 4, rowY + rowH / 2 + 3);
-          x += nameColW;
-
-          groupDates.forEach(({ id, data }) => {
-            if (!data.holiday) {
-              pdf.rect(x, rowY, dateColW, rowH);
-              const status = studentDateStatus(student, id, data);
-              const cellText = status === "present" ? "Present" : status === "absent" ? "Absent" : "_";
-              if (status === "present") pdf.setTextColor(30, 140, 40);
-              else if (status === "absent") pdf.setTextColor(192, 57, 43);
-              else pdf.setTextColor(110, 110, 110);
-              pdf.text(cellText, x + dateColW / 2, rowY + rowH / 2 + 3, { align: "center" });
-              pdf.setTextColor(0, 0, 0);
-            }
-            x += dateColW;
-          });
-        }
-
-        let hx = margin + rollColW + nameColW;
-        groupDates.forEach(({ data }) => {
-          if (data.holiday) {
-            const cellH = bodyBottom - bodyTop;
-            pdf.rect(hx, bodyTop, dateColW, cellH);
-            pdf.setFont("times", "bold");
-            pdf.setFontSize(9);
-            pdf.setTextColor(192, 57, 43);
-
-            const lines = pdf.splitTextToSize(data.holiday, Math.max(cellH - 8, 20));
-            const lineSpacing = 12;
-            const totalW = lines.length * lineSpacing;
-            let lineX = hx + dateColW / 2 - totalW / 2 + lineSpacing / 2;
-            lines.forEach((line) => {
-              const lineW = pdf.getTextWidth(line);
-              const lineY = bodyTop + (cellH + lineW) / 2;
-              pdf.text(line, lineX, lineY, { angle: 90 });
-              lineX += lineSpacing;
-            });
-            pdf.setTextColor(0, 0, 0);
-          }
-          hx += dateColW;
-        });
-
-        idx = chunkEnd;
-        cursorY = bodyBottom;
-
-        if (idx < groupStudents.length) {
-          newPage();
-        }
-      }
-
-      cursorY += tableGap;
-    });
-
-    const today = new Date();
-    const filename =
-      "Babita Classes Attendance Record " +
-      pad2(today.getDate()) + "-" + pad2(today.getMonth() + 1) + "-" + today.getFullYear() +
-      " " +
-      pad2(today.getHours()) + "-" + pad2(today.getMinutes()) + "-" + pad2(today.getSeconds()) +
-      ".pdf";
+    const { pdf, filename } = await buildAttendancePdf(dates);
     pdf.save(filename);
 
     attendanceRangeStatus.textContent = "PDF downloaded.";
@@ -2679,6 +2462,430 @@ attendanceExportPdfBtn.addEventListener("click", async () => {
     attendanceRangeStatus.textContent = "Could not generate PDF: " + (err.message || err);
     attendanceRangeStatus.className = "msg error";
     console.error(err);
+  }
+});
+
+// Builds the attendance PDF for the given dates ([{ id: "YYYY-MM-DD", data }, ...], sorted ascending).
+// Shared by the Export PDF button above and the hub's Download Backup button.
+async function buildAttendancePdf(dates) {
+  await recomputeAutoRollNumbers();
+  const studentsSnap = await getDocs(query(STUDENTS_COL, orderBy("name", "asc")));
+  const students = [];
+  studentsSnap.forEach((d) => students.push({ id: d.id, ...d.data() }));
+  students.sort((a, b) => {
+    const rollA = parseInt(effectiveRollNumber(a), 10);
+    const rollB = parseInt(effectiveRollNumber(b), 10);
+    if (!isNaN(rollA) && !isNaN(rollB)) return rollA - rollB;
+    if (!isNaN(rollA)) return -1;
+    if (!isNaN(rollB)) return 1;
+    return (a.name || "").localeCompare(b.name || "");
+  });
+
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const margin = 26;
+  const pageMargin = 12; // thin frame margin, like the marksheet PDFs
+
+  function drawPageFrame() {
+    pdf.setLineWidth(0.5);
+    pdf.setDrawColor(0, 0, 0);
+    pdf.rect(pageMargin, pageMargin, pageWidth - pageMargin * 2, pageHeight - pageMargin * 2);
+  }
+
+  // Table geometry — split dates into groups so each group's columns stay readable,
+  // instead of shrinking everything to fit on one wide page
+  const rollColW = 45;
+  const nameColW = 110;
+  const tableWidth = pageWidth - margin * 2;
+  const minDateColW = 55;
+  const maxDatesPerGroup = Math.max(1, Math.floor((tableWidth - rollColW - nameColW) / minDateColW));
+  const dateGroups = [];
+  for (let i = 0; i < dates.length; i += maxDatesPerGroup) {
+    dateGroups.push(dates.slice(i, i + maxDatesPerGroup));
+  }
+  const rowH = 22;
+
+  function drawHeaderRow(y, groupDates, dateColW) {
+    pdf.setFont("times", "bold");
+    pdf.setFontSize(9);
+    let x = margin;
+    pdf.rect(x, y, rollColW, rowH);
+    pdf.text("Roll No.", x + rollColW / 2, y + rowH / 2 + 3, { align: "center" });
+    x += rollColW;
+    pdf.rect(x, y, nameColW, rowH);
+    pdf.text("Name", x + nameColW / 2, y + rowH / 2 + 3, { align: "center" });
+    x += nameColW;
+    groupDates.forEach(({ id }) => {
+      pdf.rect(x, y, dateColW, rowH);
+      pdf.text(formatDMY(id), x + dateColW / 2, y + rowH / 2 + 3, { align: "center" });
+      x += dateColW;
+    });
+  }
+
+  let pageInitialized = false;
+  let cursorY = margin;
+  const tableGap = 20; // gap between stacked tables on the same page
+
+  function newPage() {
+    if (pageInitialized) pdf.addPage();
+    pageInitialized = true;
+    drawPageFrame();
+    cursorY = margin;
+  }
+
+  // First page + title block
+  newPage();
+  {
+    const titleTop = margin + 10;
+    pdf.setFont("times", "bold");
+    pdf.setFontSize(16);
+    pdf.text("Babita Classes", pageWidth / 2, titleTop, { align: "center" });
+
+    pdf.setFont("times", "normal");
+    pdf.setFontSize(11);
+    const rangeLabel =
+      "Attendance data from " + formatDMY(dates[0].id) + " to " + formatDMY(dates[dates.length - 1].id);
+    pdf.text(rangeLabel, pageWidth / 2, titleTop + 18, { align: "center" });
+
+    const now = new Date();
+    const extractedLine =
+      "Extracted from https://babitaclasses.vercel.app/admin on " +
+      pad2(now.getDate()) + "-" + pad2(now.getMonth() + 1) + "-" + now.getFullYear() +
+      " " + pad2(now.getHours()) + ":" + pad2(now.getMinutes()) + ":" + pad2(now.getSeconds());
+    pdf.setFontSize(9);
+    pdf.text(extractedLine, pageWidth / 2, titleTop + 34, { align: "center" });
+
+    cursorY = titleTop + 34 + 26;
+  }
+
+  // A student's cell for a given date is:
+  //  - "blank" ('_') if the date falls before they joined, or after they
+  //    were deleted — a transition period within a table that also covers
+  //    dates where they were active.
+  //  - their actual present/absent status otherwise.
+  function studentDateStatus(student, dateId, dayData) {
+    if (student.joinedDate && dateId < student.joinedDate) return "blank";
+    if (student.deletedDate && dateId > student.deletedDate) return "blank";
+    return (dayData.records || {})[student.id] || "absent";
+  }
+
+  // A student's row is only drawn in a table (weekly row) if at least one
+  // date in that table falls within their active span — so they simply
+  // don't appear in tables entirely before they joined or entirely after
+  // they were deleted.
+  function studentsForGroup(allStudents, groupDates) {
+    const groupMin = groupDates[0].id;
+    const groupMax = groupDates[groupDates.length - 1].id;
+    return allStudents.filter((s) => {
+      if (s.joinedDate && groupMax < s.joinedDate) return false;
+      if (s.deletedDate && groupMin > s.deletedDate) return false;
+      return true;
+    });
+  }
+
+  dateGroups.forEach((groupDates) => {
+    const dateColW = Math.max(minDateColW, (tableWidth - rollColW - nameColW) / groupDates.length);
+    const groupStudents = studentsForGroup(students, groupDates);
+    if (groupStudents.length === 0) return;
+
+    // Not enough room for a header + at least one row? start a new page for this group's table
+    if (cursorY + rowH * 2 > pageHeight - pageMargin - 10) {
+      newPage();
+    }
+
+    let idx = 0;
+    while (idx < groupStudents.length) {
+      // how many student rows fit below the header starting at cursorY
+      let y = cursorY + rowH;
+      let rowsThatFit = 0;
+      while (idx + rowsThatFit < groupStudents.length && y + rowH <= pageHeight - pageMargin - 10) {
+        y += rowH;
+        rowsThatFit++;
+      }
+      if (rowsThatFit === 0) {
+        newPage();
+        continue;
+      }
+
+      const tableTop = cursorY;
+      drawHeaderRow(tableTop, groupDates, dateColW);
+      const bodyTop = tableTop + rowH;
+      const chunkEnd = idx + rowsThatFit;
+      const bodyBottom = bodyTop + rowsThatFit * rowH;
+
+      pdf.setFont("times", "normal");
+      pdf.setFontSize(9);
+      for (let i = idx; i < chunkEnd; i++) {
+        const student = groupStudents[i];
+        const rowY = bodyTop + (i - idx) * rowH;
+        let x = margin;
+        pdf.rect(x, rowY, rollColW, rowH);
+        pdf.text(effectiveRollNumber(student) || "-", x + rollColW / 2, rowY + rowH / 2 + 3, { align: "center" });
+        x += rollColW;
+        pdf.rect(x, rowY, nameColW, rowH);
+        const nameLines = pdf.splitTextToSize(student.name || "", nameColW - 6);
+        pdf.text(nameLines[0] || "", x + 4, rowY + rowH / 2 + 3);
+        x += nameColW;
+
+        groupDates.forEach(({ id, data }) => {
+          if (!data.holiday) {
+            pdf.rect(x, rowY, dateColW, rowH);
+            const status = studentDateStatus(student, id, data);
+            const cellText = status === "present" ? "Present" : status === "absent" ? "Absent" : "_";
+            if (status === "present") pdf.setTextColor(30, 140, 40);
+            else if (status === "absent") pdf.setTextColor(192, 57, 43);
+            else pdf.setTextColor(110, 110, 110);
+            pdf.text(cellText, x + dateColW / 2, rowY + rowH / 2 + 3, { align: "center" });
+            pdf.setTextColor(0, 0, 0);
+          }
+          x += dateColW;
+        });
+      }
+
+      let hx = margin + rollColW + nameColW;
+      groupDates.forEach(({ data }) => {
+        if (data.holiday) {
+          const cellH = bodyBottom - bodyTop;
+          pdf.rect(hx, bodyTop, dateColW, cellH);
+          pdf.setFont("times", "bold");
+          pdf.setFontSize(9);
+          pdf.setTextColor(192, 57, 43);
+
+          const lines = pdf.splitTextToSize(data.holiday, Math.max(cellH - 8, 20));
+          const lineSpacing = 12;
+          const totalW = lines.length * lineSpacing;
+          let lineX = hx + dateColW / 2 - totalW / 2 + lineSpacing / 2;
+          lines.forEach((line) => {
+            const lineW = pdf.getTextWidth(line);
+            const lineY = bodyTop + (cellH + lineW) / 2;
+            pdf.text(line, lineX, lineY, { angle: 90 });
+            lineX += lineSpacing;
+          });
+          pdf.setTextColor(0, 0, 0);
+        }
+        hx += dateColW;
+      });
+
+      idx = chunkEnd;
+      cursorY = bodyBottom;
+
+      if (idx < groupStudents.length) {
+        newPage();
+      }
+    }
+
+    cursorY += tableGap;
+  });
+
+  const today = new Date();
+  const filename =
+    "Babita Classes Attendance Record " +
+    pad2(today.getDate()) + "-" + pad2(today.getMonth() + 1) + "-" + today.getFullYear() +
+    " " +
+    pad2(today.getHours()) + "-" + pad2(today.getMinutes()) + "-" + pad2(today.getSeconds()) +
+    ".pdf";
+
+  return { pdf, filename };
+}
+
+// ---------- Download Backup (all page code + attendance PDF, one ZIP) ----------
+// Purpose: always have a current offline copy of the site so it can be re-uploaded
+// to GitHub even if the cloud server is unavailable.
+const hubBackupBtn = document.getElementById("hubBackupBtn");
+const backupStatus = document.getElementById("backupStatus");
+let backupRunning = false;
+
+// Live pages to back up. The first URL that returns a complete HTML page wins.
+// `path` is where the file sits inside the ZIP (same layout as the repo).
+const BACKUP_PAGES = [
+  { path: "index.html", urls: ["/", "/index.html"] },
+  { path: "blog.html", urls: ["/blog", "/blog.html"] },
+  { path: "result.html", urls: ["/result", "/result.html"] },
+  { path: "legal/terms-and-conditions.html", urls: ["/legal/terms-and-conditions", "/legal/terms-and-conditions.html"] },
+  { path: "legal/privacy-policy.html", urls: ["/legal/privacy-policy", "/legal/privacy-policy.html"] },
+  { path: "admin.html", urls: ["/admin", "/admin.html"] },
+];
+
+function setBackupStatus(text, cls) {
+  backupStatus.textContent = text;
+  backupStatus.className = "msg" + (cls ? " " + cls : "");
+}
+
+// Always asks the server for a fresh copy (never the browser/PWA cache).
+async function backupFetchBytes(url) {
+  const res = await fetch(url + (url.includes("?") ? "&" : "?") + "_=" + Date.now(), { cache: "no-store" });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const buf = await res.arrayBuffer();
+  if (!buf.byteLength) throw new Error("empty file");
+  return buf;
+}
+
+function looksLikeFullHtml(text) {
+  return text.length > 500 && /<html[\s>]/i.test(text) && /<\/html>\s*$/i.test(text);
+}
+
+// Finds the local CSS / JS / icon files a page loads, so the backup can actually run
+// on its own (a page without its stylesheet and scripts is not a usable backup).
+function collectBackupAssets(html, pageUrl, into) {
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const base = new URL(pageUrl, location.origin);
+  parsed.querySelectorAll("link[href], script[src]").forEach((el) => {
+    const isLink = el.tagName === "LINK";
+    if (isLink && !/(stylesheet|icon|manifest)/i.test(el.getAttribute("rel") || "")) return;
+    let u;
+    try {
+      u = new URL(el.getAttribute(isLink ? "href" : "src"), base);
+    } catch (e) {
+      return;
+    }
+    if (u.origin !== location.origin) return; // skip Google Fonts, CDNs, counters, etc.
+    const zipPath = decodeURIComponent(u.pathname).replace(/^\/+/, "");
+    if (!zipPath || zipPath.endsWith("/")) return;
+    into.set(zipPath, u.pathname);
+  });
+}
+
+async function runFullBackup() {
+  if (typeof JSZip === "undefined") {
+    throw new Error("ZIP library did not load. Check your internet connection and reload this page.");
+  }
+  const zip = new JSZip();
+  const included = [];
+  const failed = [];
+  const assets = new Map(); // zip path -> url path
+  const total = BACKUP_PAGES.length;
+
+  // 1) Page code (fetched live from the server, byte-for-byte)
+  for (let i = 0; i < total; i++) {
+    const page = BACKUP_PAGES[i];
+    setBackupStatus("Fetching page " + (i + 1) + " of " + total + "...");
+    let bytes = null;
+    let html = "";
+    let usedUrl = "";
+    let lastErr = "";
+    for (const url of page.urls) {
+      try {
+        const buf = await backupFetchBytes(url);
+        const text = new TextDecoder("utf-8").decode(buf);
+        if (!looksLikeFullHtml(text)) throw new Error("incomplete or non-HTML response");
+        bytes = buf;
+        html = text;
+        usedUrl = url;
+        break;
+      } catch (err) {
+        lastErr = url + ": " + (err.message || err);
+      }
+    }
+    if (!bytes) {
+      failed.push(page.path + " (" + lastErr + ")");
+      continue;
+    }
+    zip.file("website-code/" + page.path, bytes);
+    included.push(page.path);
+    collectBackupAssets(html, usedUrl, assets);
+  }
+
+  // 2) Shared CSS / JS / icons those pages depend on
+  let n = 0;
+  for (const [zipPath, urlPath] of assets) {
+    n++;
+    setBackupStatus("Fetching site files " + n + " of " + assets.size + "...");
+    try {
+      const buf = await backupFetchBytes(urlPath);
+      if (/\.(js|css)$/i.test(zipPath)) {
+        const head = new TextDecoder("utf-8").decode(buf.slice(0, 200));
+        if (/^\s*<(!doctype|html)/i.test(head)) throw new Error("server returned a web page instead of the file");
+      }
+      zip.file("website-code/" + zipPath, buf);
+      included.push(zipPath);
+    } catch (err) {
+      failed.push(zipPath + " (" + (err.message || err) + ")");
+    }
+  }
+
+  // 3) Attendance PDF (every attendance record that exists in the database)
+  setBackupStatus("Building attendance PDF...");
+  let attendanceLine = "";
+  try {
+    const snap = await getDocs(ATTENDANCE_COL);
+    const dates = [];
+    snap.forEach((d) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d.id)) dates.push({ id: d.id, data: d.data() || {} });
+    });
+    dates.sort((a, b) => a.id.localeCompare(b.id));
+    if (dates.length === 0) {
+      attendanceLine = "No attendance records exist yet, so no PDF was made.";
+    } else {
+      const { pdf, filename } = await buildAttendancePdf(dates);
+      zip.file(filename, pdf.output("arraybuffer"));
+      attendanceLine = filename + " (" + dates.length + " dates, " + formatDMY(dates[0].id) + " to " + formatDMY(dates[dates.length - 1].id) + ")";
+      included.push(attendanceLine);
+    }
+  } catch (err) {
+    console.error(err);
+    failed.push("Attendance PDF (" + (err.code || err.message || err) + ")");
+  }
+
+  if (included.length === 0) {
+    throw new Error("Nothing could be fetched. Check your internet connection and try again.");
+  }
+
+  // 4) Report inside the ZIP, so an incomplete backup is never mistaken for a complete one
+  const now = new Date();
+  const stamp =
+    pad2(now.getDate()) + "-" + pad2(now.getMonth() + 1) + "-" + now.getFullYear() +
+    " " + pad2(now.getHours()) + "-" + pad2(now.getMinutes()) + "-" + pad2(now.getSeconds());
+  const report = [
+    "Babita Classes backup",
+    "Created: " + stamp,
+    "Source: " + location.origin,
+    "",
+    "Status: " + (failed.length ? "INCOMPLETE - some items could not be saved" : "COMPLETE"),
+    "",
+    "Saved (" + included.length + "):",
+    ...included.map((x) => "  + " + x),
+  ];
+  if (failed.length) report.push("", "NOT saved (" + failed.length + "):", ...failed.map((x) => "  - " + x));
+  if (attendanceLine && !/\.pdf/i.test(attendanceLine)) report.push("", "Attendance: " + attendanceLine);
+  report.push("", "Restore: upload the contents of the website-code folder to the GitHub repo (keep the folder layout).");
+  zip.file("BACKUP_INFO.txt", report.join("\r\n"));
+
+  setBackupStatus("Creating ZIP...");
+  const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "Babita Classes Backup " + stamp + ".zip";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+
+  return { included, failed };
+}
+
+hubBackupBtn.addEventListener("click", async () => {
+  if (backupRunning) return;
+  backupRunning = true;
+  const label = hubBackupBtn.textContent;
+  hubBackupBtn.textContent = "Preparing backup...";
+  hubBackupBtn.style.opacity = "0.55"; // not `disabled`: disabled hub buttons show a "Soon" badge
+  setBackupStatus("Starting backup...");
+  try {
+    const { included, failed } = await runFullBackup();
+    if (failed.length) {
+      setBackupStatus("Backup downloaded, but " + failed.length + " item(s) could not be saved: " + failed.join("; "), "error");
+    } else {
+      setBackupStatus("Backup downloaded (" + included.length + " items). Check BACKUP_INFO.txt inside.", "success");
+    }
+  } catch (err) {
+    console.error(err);
+    setBackupStatus("Backup failed: " + (err.message || err), "error");
+  } finally {
+    hubBackupBtn.textContent = label;
+    hubBackupBtn.style.opacity = "";
+    backupRunning = false;
   }
 });
 
