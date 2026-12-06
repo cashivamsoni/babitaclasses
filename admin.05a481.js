@@ -2769,12 +2769,10 @@ function createBackupProgress(btn) {
   const label = btn.textContent;
   btn.classList.add("bk-busy");
   btn.innerHTML =
-    '<span class="bk-spacer"></span><span class="bk-fill"></span>' +
-    '<span class="bk-text bk-base"></span><span class="bk-text bk-top"></span>';
+    '<span class="bk-spacer"></span><span class="bk-fill"></span><span class="bk-text"></span>';
   btn.querySelector(".bk-spacer").textContent = label; // keeps the button the same height
   const fill = btn.querySelector(".bk-fill");
-  const baseTxt = btn.querySelector(".bk-base");
-  const topTxt = btn.querySelector(".bk-top");
+  const txt = btn.querySelector(".bk-text");
   btn.setAttribute("role", "progressbar");
   btn.setAttribute("aria-valuemin", "0");
   btn.setAttribute("aria-valuemax", "100");
@@ -2790,20 +2788,17 @@ function createBackupProgress(btn) {
   let finished = false;
 
   function etaText() {
-    if (etaAt === null) return "calculating time...";
+    if (etaAt === null) return "Calculating time...";
     const rem = (etaAt - performance.now()) / 1000;
-    if (rem < 1.5) return "almost done";
+    if (rem < 1.5) return "Almost done";
     if (rem < 60) return Math.ceil(rem) + "s left";
     return Math.floor(rem / 60) + "m " + (Math.ceil(rem) % 60) + "s left";
   }
 
   function render(text) {
     const pct = Math.min(100, Math.round(shown * 100));
-    const msg = text || pct + "% · " + etaText();
     fill.style.width = pct + "%";
-    topTxt.style.clipPath = "inset(0 " + (100 - pct) + "% 0 0)";
-    baseTxt.textContent = msg;
-    topTxt.textContent = msg;
+    txt.textContent = text || etaText();
     btn.setAttribute("aria-valuenow", String(pct));
   }
 
@@ -2871,7 +2866,7 @@ async function runFullBackup(prog) {
   // 1) Page code (fetched live from the server, byte-for-byte)
   for (let i = 0; i < total; i++) {
     const page = BACKUP_PAGES[i];
-    setBackupStatus("Fetching page " + (i + 1) + " of " + total + "...");
+    setBackupStatus("Fetching pages...");
     let bytes = null;
     let html = "";
     let usedUrl = "";
@@ -2907,7 +2902,7 @@ async function runFullBackup(prog) {
   let n = 0;
   for (const [zipPath, urlPath] of assets) {
     n++;
-    setBackupStatus("Fetching site files " + n + " of " + assets.size + "...");
+    setBackupStatus("Fetching site files...");
     try {
       const buf = await backupFetchBytes(urlPath);
       const isImage = /\.(jpe?g|png|gif|webp|svg|ico)$/i.test(zipPath);
