@@ -586,19 +586,41 @@ const modalCancelBtn = document.getElementById("modalCancelBtn");
 // Low-level modal opener. Resolves with:
 //  - an object keyed by each field's `name` (when `fields` is given), or null if cancelled
 //  - a boolean (when `fields` is omitted — plain confirm dialog)
-function openModal({ title, message = null, fields = null, confirmText = "OK", cancelText = "Cancel", danger = false }) {
+//  - the chosen option's `value` (when `choices` is given), or null if cancelled
+function openModal({ title, message = null, fields = null, choices = null, confirmText = "OK", cancelText = "Cancel", danger = false }) {
   return new Promise((resolve) => {
     modalTitleEl.textContent = title || "";
     modalBodyEl.innerHTML = "";
     modalConfirmBtn.textContent = confirmText;
     modalCancelBtn.textContent = cancelText;
     modalConfirmBtn.classList.toggle("danger", !!danger);
+    modalConfirmBtn.style.display = choices ? "none" : ""; // a "choose one" dialog has no OK button
 
     if (message) {
       const p = document.createElement("p");
       p.className = "modal-message";
       p.textContent = message;
       modalBodyEl.appendChild(p);
+    }
+
+    const choiceBtns = [];
+    if (choices) {
+      choices.forEach((c) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "modal-choice";
+        const t = document.createElement("span");
+        t.className = "modal-choice-title";
+        t.textContent = c.title;
+        const d = document.createElement("span");
+        d.className = "modal-choice-desc";
+        d.textContent = c.desc || "";
+        b.appendChild(t);
+        b.appendChild(d);
+        b.addEventListener("click", () => finish(c.value));
+        modalBodyEl.appendChild(b);
+        choiceBtns.push(b);
+      });
     }
 
     const inputs = [];
@@ -641,7 +663,7 @@ function openModal({ title, message = null, fields = null, confirmText = "OK", c
       }
     }
     function onCancel() {
-      finish(fields ? null : false);
+      finish(fields || choices ? null : false);
     }
     function onOverlayMouseDown(e) {
       if (e.target === modalOverlay) onCancel();
@@ -665,7 +687,9 @@ function openModal({ title, message = null, fields = null, confirmText = "OK", c
     document.documentElement.classList.add("modal-open");
     document.body.classList.add("modal-open");
     requestAnimationFrame(() => {
-      if (inputs[0]) {
+      if (choiceBtns[0]) {
+        choiceBtns[0].focus();
+      } else if (inputs[0]) {
         inputs[0].focus();
         inputs[0].select();
       } else {
@@ -2696,6 +2720,7 @@ async function buildAttendancePdf(dates) {
 const hubBackupBtn = document.getElementById("hubBackupBtn");
 const backupStatus = document.getElementById("backupStatus");
 let backupRunning = false;
+let backupChoosing = false;
 
 // Live pages to back up. The first URL that returns a complete HTML page wins.
 // `path` is where the file sits inside the ZIP (same layout as the repo).
@@ -2947,7 +2972,10 @@ function backupWeight(path) {
   return /\.(jpe?g|png|webp|gif)$/i.test(path) ? 2.5 : 1;
 }
 
-async function runFullBackup(prog) {
+async function runFullBackup(prog, mode) {
+  // mode "txt": html / js / css files get ".txt" added to their name (contents are not touched);
+  // images, the PDF and the report keep their normal names.
+  const codeName = (p) => (mode === "txt" && /\.(html?|js|mjs|css)$/i.test(p) ? p + ".txt" : p);
   if (typeof JSZip === "undefined") {
     throw new Error("ZIP library did not load. Check your internet connection and reload this page.");
   }
@@ -2987,8 +3015,8 @@ async function runFullBackup(prog) {
       prog.add(1);
       continue;
     }
-    zip.file("website-code/" + page.path, bytes);
-    included.push(page.path);
+    zip.file("website-code/" + codeName(page.path), bytes);
+    included.push(codeName(page.path));
     collectBackupAssets(html, usedUrl, assets);
     prog.add(1);
   }
@@ -3010,8 +3038,8 @@ async function runFullBackup(prog) {
         const head = new TextDecoder("utf-8").decode(buf.slice(0, 200));
         if (/^\s*<(!doctype|html)/i.test(head)) throw new Error("server returned a web page instead of the file");
       }
-      zip.file("website-code/" + zipPath, buf, isImage ? { compression: "STORE" } : undefined);
-      included.push(zipPath);
+      zip.file("website-code/" + codeName(zipPath), buf, isImage ? { compression: "STORE" } : undefined);
+      included.push(codeName(zipPath));
     } catch (err) {
       failed.push(zipPath + " (" + (err.message || err) + ")");
     }
@@ -3055,6 +3083,7 @@ async function runFullBackup(prog) {
     "Babita Classes backup",
     "Created: " + stamp,
     "Source: " + location.origin,
+    "Code files: " + (mode === "txt" ? "saved as .txt (an extra .txt was added to each html / js / css name)" : "original format (.html, .js, .css)"),
     "",
     "Status: " + (failed.length ? "INCOMPLETE - some items could not be saved" : "COMPLETE"),
     "",
@@ -3064,7 +3093,12 @@ async function runFullBackup(prog) {
   if (failed.length) report.push("", "NOT saved (" + failed.length + "):", ...failed.map((x) => "  - " + x));
   if (backupRetries.length) report.push("", "Needed a retry because of slow network: " + [...new Set(backupRetries)].join(", "));
   if (attendanceLine && !/\.pdf/i.test(attendanceLine)) report.push("", "Attendance: " + attendanceLine);
-  report.push("", "Restore: upload the contents of the website-code folder to the GitHub repo (keep the folder layout).");
+  report.push(
+    "",
+    mode === "txt"
+      ? "Restore: remove the extra .txt from each code file name (e.g. index.html.txt -> index.html), then upload the contents of the website-code folder to the GitHub repo (keep the folder layout)."
+      : "Restore: upload the contents of the website-code folder to the GitHub repo (keep the folder layout)."
+  );
   zip.file("BACKUP_INFO.txt", report.join("\r\n"));
 
   setBackupStatus("Creating ZIP...");
@@ -3075,7 +3109,7 @@ async function runFullBackup(prog) {
   prog.add(2);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "Babita Classes Backup " + stamp + ".zip";
+  a.download = "Babita Classes Backup " + stamp + (mode === "txt" ? " (txt)" : "") + ".zip";
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -3085,13 +3119,29 @@ async function runFullBackup(prog) {
 }
 
 hubBackupBtn.addEventListener("click", async () => {
-  if (backupRunning) return;
+  if (backupRunning || backupChoosing) return;
+  backupChoosing = true;
+  let mode = null;
+  try {
+    mode = await openModal({
+      title: "Download backup",
+      message: "How should the website code files be saved? Images always stay in their original format.",
+      choices: [
+        { value: "original", title: "Original files", desc: ".html, .js and .css - ready to upload to GitHub" },
+        { value: "txt", title: "Text files (.txt)", desc: "index.html.txt, style.css.txt ... - easy to open and read anywhere" },
+      ],
+      cancelText: "Cancel",
+    });
+  } finally {
+    backupChoosing = false;
+  }
+  if (!mode) return; // cancelled
   backupRunning = true; // (not `disabled`: disabled hub buttons show a "Soon" badge)
   const prog = createBackupProgress(hubBackupBtn);
   const release = () => { backupRunning = false; };
   setBackupStatus("Starting backup...");
   try {
-    const { included, failed } = await runFullBackup(prog);
+    const { included, failed } = await runFullBackup(prog, mode);
     if (failed.length) {
       setBackupStatus("Backup downloaded, but " + failed.length + " item(s) could not be saved: " + failed.join("; "), "error");
       prog.finish("warn", "Saved with " + failed.length + " problem(s)", release);
