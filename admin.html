@@ -578,6 +578,29 @@
         background: linear-gradient(135deg, #c0392b, #922015) !important;
         box-shadow: 0 3px 10px rgba(192, 57, 43, 0.3) !important;
       }
+      /* "Choose one" options inside the modal (e.g. Download Backup format) */
+      .modal-box .modal-choice {
+        display: block;
+        width: 100%;
+        margin: 12px 0 0;
+        padding: 13px 15px;
+        text-align: left;
+        color: #4a4038;
+        background: #fffdfa;
+        border: 1.5px solid #e6ddcf;
+        box-shadow: none;
+        border-radius: 12px;
+        transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+      }
+      .modal-box .modal-choice:hover,
+      .modal-box .modal-choice:focus-visible {
+        border-color: #a9391f;
+        background: #fff6ef;
+        box-shadow: 0 0 0 3px rgba(153, 0, 0, 0.1);
+        outline: none;
+      }
+      .modal-choice-title { display: block; font-size: 15px; font-weight: 800; color: #800000; }
+      .modal-choice-desc { display: block; margin-top: 3px; font-size: 12.5px; font-weight: 500; line-height: 1.4; color: #6b5f52; }
     </style>
   </head>
   <body>
